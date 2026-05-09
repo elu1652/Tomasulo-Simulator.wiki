@@ -1,6 +1,6 @@
 # Tomasulo Simulator Wiki
 
-This wiki documents the design and implementation of a cycle-based Tomasulo-style out-of-order CPU simulator written in C++.
+This wiki documents the design and implementation of a cycle-based Tomasulo-style out-of-order CPU simulator programmed in C++.
 
 The simulator models:
 
