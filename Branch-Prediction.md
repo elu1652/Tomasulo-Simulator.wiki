@@ -62,6 +62,8 @@ This predictor is more stable than the 1-bit predictor. A single unexpected outc
 
 For loops, this is useful because the final not-taken loop exit only moves the predictor from strongly taken to weakly taken. The next loop execution can still predict taken correctly.
 
+---
+
 ## Prediction Flow
 
 At issue time:
@@ -82,6 +84,8 @@ At branch resolution:
 5. If prediction was wrong, redirect PC and flush younger wrong-path instructions.
 ```
 
+---
+
 ## Misprediction Recovery
 
 When a misprediction is detected, the simulator:
@@ -93,6 +97,8 @@ When a misprediction is detected, the simulator:
 5. Clears register producer entries created by flushed instructions.
 6. Marks flushed instructions in the instruction status table.
 ```
+
+---
 
 ## Branch Prediction Summary Table
 
@@ -121,6 +127,8 @@ Columns:
 | Actual | Actual branch direction after execution |
 | StateAfter | Predictor state after update |
 | Result | Hit or miss |
+
+---
 
 ## Accuracy Reporting
 
