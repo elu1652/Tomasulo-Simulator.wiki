@@ -74,6 +74,15 @@
 - Added PC redirect on taken branch.
 - Implemented wrong-path flush from active instructions, ROB queue, CDB queue, and register producer table.
 - Added flushed instruction marking in the instruction status table.
+- Refactored branch predictor into selectable predictor modes.
+- Added static always-not-taken and always-taken baselines.
+- Added 1-bit predictor indexed by static PC.
+- Added 2-bit saturating-counter predictor indexed by static PC.
+- Added branch prediction summary table.
+- Added predictor state before/after each branch resolution.
+- Added branch prediction accuracy reporting.
+- Verified predictor behavior using nested-loop branch tests.
+- Confirmed wrong-path instructions are flushed correctly on both taken and not-taken mispredictions.
 
 ### Verified
 - Backward branch loop correctly redirects PC on taken branches.
@@ -82,5 +91,6 @@
 - Final register state matches expected values.
 
 ### Notes
-- Current testing still mostly checks final register and memory values.
-- Branch speculation needs stronger automated validation because wrong-path instructions can temporarily produce values before final state corrects them.
+- Predictor type is still selected in `Simulator.cpp`.
+- Automated tests focus on architectural correctness, not prediction accuracy.
+- Next likely architecture milestone is circular ROB or a command-line predictor selection option.
