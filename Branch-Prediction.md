@@ -92,11 +92,13 @@ When a misprediction is detected, the simulator:
 ```text
 1. Redirects the PC to the correct path.
 2. Flushes younger active instructions from reservation stations.
-3. Removes younger ROB entries.
+3. Removes younger entries from the circular ROB and repairs tail/count state.
 4. Removes younger pending CDB messages.
-5. Clears register producer entries created by flushed instructions.
+5. Clears register producer entries whose physical ROB tags belong to flushed instructions.
 6. Marks flushed instructions in the instruction status table.
 ```
+
+The branch itself is not flushed. It marks its own ROB entry ready using its physical `ROB#` tag and later commits normally from the circular ROB head.
 
 ---
 
