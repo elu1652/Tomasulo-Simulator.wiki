@@ -4,6 +4,8 @@ The reorder buffer (ROB) lets the simulator execute and write back instructions 
 
 This is important because the architectural register file and memory should only be updated when an instruction is safe to commit.
 
+The simulator now uses a **true circular ROB** with reusable physical slots.
+
 ---
 
 ## Purpose
@@ -15,6 +17,8 @@ The ROB is used to model:
 - in-order commit
 - delayed register updates
 - delayed store updates
+- precise architectural state
+- branch speculation recovery
 
 Instructions may finish execution in any order, but only the oldest ready instruction in the ROB can commit.
 
@@ -22,14 +26,16 @@ Instructions may finish execution in any order, but only the oldest ready instru
 
 ## ROB Entry
 
-Each ROB entry stores one in-flight instruction.
+Each ROB entry stores one in-flight instruction result.
 
 ```cpp
 struct ROBEntry {
     bool busy = false;
     bool ready = false;
 
-    int tag = -1;
+    int robTag = -1;          // physical ROB slot
+    int instructionId = -1;   // dynamic instruction ID / status table index
+
     std::string rawText;
 
     bool writesRegister = false;
@@ -40,13 +46,15 @@ struct ROBEntry {
     int memoryAddress = -1;
     int memoryValue = 0;
 };
-````
+```
 
 Important fields:
 
 ```text
-ready = whether the instruction has finished execution
-tag = instruction / ROB tag
+busy = whether this physical ROB slot is currently allocated
+ready = whether the instruction has finished execution/writeback
+robTag = physical ROB slot, such as ROB0 or ROB1
+instructionId = dynamic instruction ID, such as I12
 rawText = original instruction string
 writesRegister = true if it commits to the register file
 writesMemory = true if it commits to memory
@@ -54,75 +62,156 @@ writesMemory = true if it commits to memory
 
 ---
 
-## Current ROB Model
+## Circular ROB Model
 
-The simulator currently uses:
+The simulator uses a circular ROB structure:
 
 ```cpp
-std::vector<ROBEntry> rob(instructions.size());
-std::queue<int> robQueue;
+struct ReorderBuffer {
+    std::vector<ROBEntry> entries;
+    int head = 0;
+    int tail = 0;
+    int count = 0;
+
+    explicit ReorderBuffer(int capacity)
+        : entries(capacity) {}
+
+    bool full() const {
+        return count == static_cast<int>(entries.size());
+    }
+
+    bool empty() const {
+        return count == 0;
+    }
+
+    int capacity() const {
+        return static_cast<int>(entries.size());
+    }
+};
 ```
 
-The vector stores the ROB entries.
-
-The queue stores active entries in commit order.
+The meaning of each field is:
 
 ```text
-rob[3] stores instruction I3
-robQueue stores which instructions are currently in the ROB
+entries = physical ROB slots
+head = oldest uncommitted instruction
+tail = next free slot for allocation
+count = number of active ROB entries
 ```
 
-In the current implementation:
+The ROB is circular, so `head` and `tail` wrap around when they reach the end of the vector.
+
+Example with capacity 4:
 
 ```text
-tag == instruction index == ROB index
+ROB slots: ROB0, ROB1, ROB2, ROB3
 ```
 
-For example:
+If `tail` is at `ROB3`, the next allocation wraps around to `ROB0`.
+
+---
+
+## Dynamic Instruction ID vs Physical ROB Tag
+
+The simulator separates dynamic instruction identity from physical ROB storage.
 
 ```text
-I3 -> rob[3]
+I#    = dynamic instruction ID
+ROB#  = physical circular ROB slot
 ```
 
-This is simple and easy to debug, but it does not reuse ROB slots yet.
+Dynamic instruction IDs are used for:
+
+```text
+debug output
+instruction status table
+branch prediction summary
+flush age comparison
+```
+
+Physical ROB tags are used for:
+
+```text
+register renaming
+regProducer
+qj / qk dependency tracking
+CDB wakeup
+ROB writeback
+commit storage
+```
+
+Example:
+
+```text
+I17 may occupy ROB0
+I18 may occupy ROB1
+I19 may occupy ROB2
+```
+
+After `I17` commits, `ROB0` can later be reused:
+
+```text
+I21 may occupy ROB0
+```
+
+This is why the simulator must not assume:
+
+```text
+dynamic instruction ID == ROB index
+```
+
+That was the old model. The current model uses physical reusable ROB slots.
 
 ---
 
 ## ROB Allocation
 
-When an instruction issues, it gets a ROB entry.
+When an instruction issues, it allocates the physical slot at `tail`.
 
 ```cpp
-int tag = pc;
+int allocateROB(ReorderBuffer& rob, int instructionId, const std::string& rawText) {
+    if (rob.full()) return -1;
 
-rob[tag].busy = true;
-rob[tag].ready = false;
-rob[tag].tag = tag;
-rob[tag].rawText = newInstr.instr.rawText;
+    int tag = rob.tail;
+    ROBEntry& entry = rob.entries[tag];
 
-robQueue.push(tag);
+    entry = ROBEntry{};
+    entry.busy = true;
+    entry.ready = false;
+    entry.robTag = tag;
+    entry.instructionId = instructionId;
+    entry.rawText = rawText;
+
+    rob.tail = (rob.tail + 1) % rob.capacity();
+    rob.count++;
+
+    return tag;
+}
 ```
 
-The tag is also used by the register producer table.
-
-For example:
-
-```asm
-ADD R1, R3, R5
-```
-
-If this is instruction `I0`, then:
+For example, if dynamic instruction `I4` is allocated into physical slot `ROB0`:
 
 ```text
-rob[0] stores I0
-regProducer[1] = 0
+I4 -> ROB0
+```
+
+then the active instruction stores:
+
+```cpp
+newInstr.robTag = 0;
+```
+
+If the instruction writes a register, the register producer table also stores the physical ROB tag:
+
+```text
+R2 <- ROB0
 ```
 
 ---
 
 ## ROB Capacity
 
-The simulator uses a logical ROB capacity:
+The simulator uses a fixed circular ROB capacity:
 
 ```cpp
 const int ROB_CAPACITY = 4;
@@ -131,16 +220,16 @@ const int ROB_CAPACITY = 4;
 Before issue, the simulator checks:
 
 ```cpp
-if (robQueue.size() >= ROB_CAPACITY) {
+if (circularROB.full()) {
     std::cout << "Issue stalled: "
               << instrToIssue.rawText
               << " | ROB full\n";
 }
 ```
 
-If the ROB is full, issue stalls for that cycle, acting as a structural hazard.
+If the ROB is full, issue stalls for that cycle.
 
-Older instructions can still execute, write back, and commit.
+Older instructions can still execute, write back, and commit. Once an instruction commits, its physical slot becomes reusable.
 
 ---
 
@@ -150,22 +239,31 @@ Register-writing instructions do not write directly to the register file when th
 
 Instead, they queue a result for the CDB.
 
-When the CDB broadcasts the result, it writes the value into the ROB.
+A CDB message stores both:
+
+```text
+producerTag = dynamic instruction ID, used for debug/status tracking
+robTag = physical ROB slot, used for ROB writeback and dependency wakeup
+```
+
+When the CDB broadcasts the result, it writes the value into the matching physical ROB slot.
 
 Example:
 
 ```text
-CDB Broadcast: I3 LD R1, 0(R0)
-  ROB Write: I3 value = 99 -> R1
+CDB Broadcast: I23 SUB R2, R2, R5
+  Broadcast: I23
+  ROB Write: ROB1 / I23 value = 3 -> R2
+  Wakeup: I24 qj resolved by ROB1 / I23 with value 3
 ```
 
 Then the ROB entry becomes ready:
 
 ```text
-I3 | LD R1, 0(R0) | ready: yes | R1 = 99
+ROB1 | I23 | SUB R2, R2, R5 | ready: yes | R2 = 3
 ```
 
-The register file is still not updated yet.
+The register file is still not updated yet. The value only becomes architectural when the instruction commits.
 
 ---
 
@@ -173,7 +271,7 @@ The register file is still not updated yet.
 
 Stores do not use the CDB because they do not produce a register value.
 
-When a store finishes execution, it stores its address and value in the ROB.
+When a store finishes execution, it stores its address and value in its physical ROB entry.
 
 Example:
 
@@ -183,12 +281,35 @@ Execution complete: I4 SD R5, 16(R0)
   No CDB broadcast
 ```
 
-Memory is updated only when the store commits:
+Memory is updated only when the store reaches the circular ROB head and commits:
 
 ```text
 ROB Commit: I4 SD R5, 16(R0)
   Memory Commit: Mem[16] = 2
 ```
+
+This prevents wrong-path stores from modifying memory before they are known to be safe.
+
+---
+
+## Branch Instructions
+
+Branches also enter the ROB.
+
+A branch does not write a register or memory, but it still needs to commit in program order.
+
+When a branch resolves, its ROB entry is marked ready:
+
+```text
+Execution complete: I17 BNE R2, R0, inner
+  Branch resolved: not taken
+  Branch misprediction detected
+  ROB entry ready
+```
+
+The branch itself is not flushed. It remains in the ROB and later commits normally from the head.
+
+Wrong-path younger instructions are flushed.
 
 ---
 
@@ -196,21 +317,24 @@ ROB Commit: I4 SD R5, 16(R0)
 
 The ROB commits at most one instruction per cycle.
 
-Only the front of `robQueue` can commit.
+Only the `head` entry can commit.
 
-If the oldest instruction is not ready, commit stalls.
+If the head entry is ready, it commits.
+
+If the head entry is not ready, commit stalls.
 
 Example:
 
 ```text
-ROB:
-  I0 | MUL R1, R3, R5 | ready: no
-  I1 | ADD R2, R3, R5 | ready: yes | R2 = 7
+ROB: 3/4 | head: ROB0 | tail: ROB3
+  ROB0 | I10 | MUL R1, R3, R5 | ready: no
+  ROB1 | I11 | ADD R2, R3, R5 | ready: yes | R2 = 7
+  ROB2 | I12 | ADD R4, R3, R5 | ready: yes | R4 = 7
 
-ROB Commit: stalled at I0 not ready
+ROB Commit: stalled at I10 not ready
 ```
 
-Even though `I1` is ready, it cannot commit before `I0`.
+Even though `I11` and `I12` are ready, they cannot commit before `I10`.
 
 ---
 
@@ -230,24 +354,38 @@ For store instructions:
 mem.store(entry.memoryAddress, entry.memoryValue);
 ```
 
-After commit:
+For branches:
 
-```cpp
-statusTable[tag].commitCycle = cycle;
-entry.busy = false;
-robQueue.pop();
+```text
+no register or memory write
+branch simply commits once ready
 ```
 
-This removes the instruction from the active ROB.
+After commit, the simulator records the commit cycle using the dynamic instruction ID:
+
+```cpp
+statusTable[entry.instructionId].commitCycle = cycle;
+```
+
+Then the physical ROB slot is cleared and the head advances circularly:
+
+```cpp
+entry = ROBEntry{};
+
+rob.head = (rob.head + 1) % rob.capacity();
+rob.count--;
+```
+
+This makes the physical slot reusable for a future instruction.
 
 ---
 
 ## Register Producer Cleanup
 
-When a register-writing instruction commits, the producer table is cleared only if the committing instruction is still the latest producer.
+When a register-writing instruction commits, the producer table is cleared only if the committing instruction is still the latest producer of that register.
 
 ```cpp
-if (regProducer[entry.destinationRegister] == entry.tag) {
+if (regProducer[entry.destinationRegister] == entry.robTag) {
     regProducer[entry.destinationRegister] = -1;
 }
 ```
@@ -257,15 +395,69 @@ This prevents an older instruction from clearing a newer rename.
 Example:
 
 ```asm
-ADD R1, R3, R5
-MUL R1, R3, R5
+ADD R1, R3, R5   // I0 in ROB0
+MUL R1, R3, R5   // I1 in ROB1
 ```
 
-When the `ADD` commits, it should not clear `R1` if `R1` is already waiting for the younger `MUL`.
+When `I0` commits, the producer table may already say:
+
+```text
+R1 <- ROB1
+```
+
+So `I0` must not clear `R1`.
+
+Only when `I1` commits should the simulator clear the producer entry if it still says:
+
+```text
+R1 <- ROB1
+```
 
 ---
 
-## Example
+## ROB Flush on Branch Misprediction
+
+When a branch misprediction is detected, younger wrong-path instructions must be removed.
+
+The simulator flushes:
+
+```text
+younger active instructions
+younger CDB messages
+younger circular ROB entries
+register producers created by flushed instructions
+instruction status table rows
+```
+
+The circular ROB flush checks each active ROB entry and removes entries whose dynamic instruction ID is younger than the branch:
+
+```text
+entry.instructionId > branchInstructionId
+```
+
+After flushing, the ROB repairs its `count` and `tail` so future allocation continues from the correct circular position.
+
+The branch itself is kept and marked ready. It later commits normally.
+
+---
+
+## Example Circular ROB State
+
+Example after the ROB has wrapped around:
+
+```text
+ROB: 4/4 | head: ROB1 | tail: ROB1
+  ROB1 | I1 | ADDI R3, R0, 0  | ready: yes | R3 = 0
+  ROB2 | I2 | ADDI R4, R0, 10 | ready: no
+  ROB3 | I3 | ADDI R5, R0, 1  | ready: no
+  ROB0 | I4 | ADDI R2, R0, 4  | ready: no
+```
+
+This shows that physical slot `ROB0` has wrapped around and is now being used by dynamic instruction `I4`.
+
+---
+
+## Example: Out-of-Order Completion, In-Order Commit
 
 ```asm
 MUL R1, R3, R5
@@ -280,21 +472,36 @@ However, they cannot commit before the `MUL` because the ROB commits in order.
 Example ROB state:
 
 ```text
-ROB: 3/4
-  I0 | MUL R1, R3, R5 | ready: no
-  I1 | ADD R2, R3, R5 | ready: yes | R2 = 7
-  I2 | ADD R4, R3, R5 | ready: yes | R4 = 7
+ROB: 3/4 | head: ROB0 | tail: ROB3
+  ROB0 | I0 | MUL R1, R3, R5 | ready: no
+  ROB1 | I1 | ADD R2, R3, R5 | ready: yes | R2 = 7
+  ROB2 | I2 | ADD R4, R3, R5 | ready: yes | R4 = 7
 ```
 
 Commit stalls because `I0` is still not ready.
 
 ---
 
-## Current Limitation
+## Summary
 
-The current ROB uses instruction indices as tags and vector positions.
+The ROB currently provides:
 
-This means ROB slots are not reused yet.
+```text
+out-of-order execution support
+out-of-order writeback support
+in-order commit
+delayed register updates
+delayed store updates
+precise architectural state
+branch speculation recovery
+physical ROB slot reuse
+```
 
-A future improvement would be a true circular ROB where physical ROB slots are reused after commit.
+The key design distinction is:
 
+```text
+I#    = dynamic instruction ID for debugging/status tracking
+ROB#  = physical circular ROB slot for renaming, wakeup, writeback, and commit storage
+```
+
+This allows the simulator to reuse physical ROB slots safely while still keeping clear debug output and precise instruction timing.
