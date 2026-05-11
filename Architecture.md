@@ -1,23 +1,445 @@
 # Architecture
-<img width="512" height="432" alt="image" src="https://github.com/user-attachments/assets/f06de2db-6fbf-4163-ad01-1f2ad7d29683" />
 
+This page describes the main components and data structures used by the Tomasulo simulator.
 
-## Simulator
+The simulator is centered around a cycle loop. The parser creates a static instruction list, while the simulator creates dynamic instruction instances as the program runs. This distinction matters for loops: the same static instruction can be issued multiple times, but each issued instance receives a unique dynamic instruction ID.
 
-The `Simulator` class controls the main cycle loop. Each cycle, it attempts to issue one instruction, advances execution, prints debug state, commits from the ROB, broadcasts one CDB result, and completes newly finished instructions.
+---
 
-## Reservation Stations
+## High-Level Execution Flow
 
-Reservation stations buffer and hold instructions before the functional units until all dependencies are resolved, allowing for out-of-order execution. The simulator represents reservation stations using active instruction entries. Each entry stores operand values or producer tags using `vj`, `vk`, `qj`, and `qk`.
+```mermaid
+flowchart LR
+    Parser["Parser"] --> StaticProgram["Static Program<br/>vector<Instruction>"]
+
+    StaticProgram --> Issue["Issue Stage<br/>one instruction per cycle"]
+
+    Issue --> Active["ActiveInstruction entries<br/>Reservation Stations"]
+    Issue --> ROB["ROBEntry<br/>speculative result storage"]
+    Issue --> Rename["regProducer<br/>register renaming"]
+    Issue --> Status["InstructionStatus<br/>debug/timing row"]
+
+    Active --> Execute["Functional Units<br/>INT / MUL / MEM"]
+    Execute --> Result["ExecutionResult"]
+
+    Result --> CDB["CDB Queue / Broadcast"]
+    CDB --> Active
+    CDB --> ROB
+
+    ROB --> Commit["In-order Commit"]
+    Commit --> RegFile["Register File"]
+    Commit --> Memory["Memory"]
+
+    Issue --> Predictor["BranchPredictor"]
+    Predictor --> Issue
+
+    Execute --> BranchResolve["Branch Resolution"]
+    BranchResolve --> Predictor
+    BranchResolve --> Flush["Flush Younger Instructions"]
+
+    Flush --> Active
+    Flush --> ROB
+    Flush --> CDB
+    Flush --> Rename
+    Flush --> Status
+```
+
+---
+
+## Main Data Structures
+
+| Structure / Component | Important Fields | Purpose |
+|---|---|---|
+| `Instruction` | `opcode`, registers, immediate/offset, `branchTarget`, `rawText` | Static decoded instruction from the input file |
+| `ActiveInstruction` | `instructionIndex`, `remainingCycles`, `executing`, `vj`, `vk`, `qj`, `qk`, prediction fields | Dynamic in-flight instruction stored in the reservation-station system |
+| `ROBEntry` | `ready`, destination register, result value, memory address/value, write flags | Holds speculative instruction results until in-order commit |
+| `CDBMessage` | producer tag, destination register, value, raw instruction text | Represents one pending CDB broadcast |
+| `InstructionStatus` | static PC, raw text, issue/execute/writeback/commit cycles, flushed flag, branch fields | Records timing/debug information for each dynamic instruction |
+| `BranchPredictor` | predictor type, 1-bit table, 2-bit table | Predicts branch direction using static PC |
+| `regProducer` | register index to producer tag mapping | Tracks which in-flight instruction will produce each register |
+| ROB queue | dynamic instruction IDs in program order | Determines in-order commit order |
+
+---
+
+## Static vs Dynamic Instructions
+
+The parser creates static instructions once:
+
+```text
+vector<Instruction> program
+```
+
+Each static instruction has a fixed program counter. For example:
+
+```asm
+5: ADD R3, R3, R4
+6: SUB R2, R2, R5
+7: BNE R2, R0, inner
+```
+
+When loops execute, the same static instruction can issue multiple times. Each issued instance gets a new dynamic instruction ID:
+
+```text
+I7  = first dynamic BNE at static PC 7
+I11 = second dynamic BNE at static PC 7
+I14 = third dynamic BNE at static PC 7
+```
+
+This is why the instruction status table shows both:
+
+```text
+ID = dynamic instruction ID
+PC = static program counter
+```
+
+---
+
+## Issue Stage
+
+The issue stage attempts to issue at most one instruction per cycle.
+
+Before issuing, the simulator checks:
+
+```text
+1. Program has not finished.
+2. ROB has free logical capacity.
+3. Correct reservation station type has capacity.
+4. The instruction can allocate a ROB entry.
+```
+
+At issue, the simulator:
+
+```text
+1. Reads the static instruction at PC.
+2. Creates an ActiveInstruction.
+3. Creates a ROBEntry.
+4. Creates an InstructionStatus row.
+5. Reads operands or records producer tags.
+6. Updates regProducer if the instruction writes a register.
+7. Uses the BranchPredictor if the instruction is BEQ/BNE.
+8. Updates the PC based on normal sequencing or branch prediction.
+```
+
+---
+
+## Reservation Stations and Active Instructions
+
+The simulator represents reservation stations using:
+
+```text
+vector<ActiveInstruction> activeInstructions
+```
+
+Each active instruction belongs to one reservation station type:
+
+| RS Type | Instructions |
+|---|---|
+| `INT` | `ADD`, `ADDI`, `SUB`, `BEQ`, `BNE` |
+| `MUL` | `MUL` |
+| `LOAD` | `LD` |
+| `STORE` | `SD` |
+
+Each active instruction stores either ready operand values or producer tags:
+
+| Field | Meaning |
+|---|---|
+| `vj` | Ready value for source operand 1 |
+| `vk` | Ready value for source operand 2 |
+| `qj` | Producer tag for source operand 1 if not ready |
+| `qk` | Producer tag for source operand 2 if not ready |
+
+If `qj == -1`, then `vj` is ready.
+
+If `qk == -1`, then `vk` is ready.
+
+An instruction can begin execution only when both operands are ready and a matching functional unit is available.
+
+---
+
+## Register Renaming
+
+Register renaming is handled by the `regProducer` table.
+
+```text
+regProducer[R] = dynamic instruction ID that will produce register R
+regProducer[R] = -1 means the architectural register file has the latest value
+```
+
+When an instruction writes to a register, the simulator records it as the newest producer:
+
+```text
+R3 <- I12
+```
+
+When a later instruction reads `R3`, the simulator checks `regProducer[3]`.
+
+If there is no producer, the value comes from the register file.
+
+If there is a producer and the ROB already has the value, the value is forwarded from the ROB.
+
+If there is a producer but the value is not ready, the instruction records the producer tag in `qj` or `qk` and waits for the CDB broadcast.
+
+---
 
 ## Functional Units
 
-Functional units are execution blocks, each handling their unique operations, such as adding, multiplying and load/store units. Instructions can only begin execution if their required functional unit has available capacity. Structural hazards occur here when multiple instructions in reservation station requires the same functional unit.
+Functional units model execution resources.
+
+The simulator currently has:
+
+```text
+INT functional units
+MUL functional units
+MEM functional units
+```
+
+A ready instruction can start execution only if the matching functional unit has available capacity.
+
+Structural hazards happen when a reservation station contains ready instructions but all matching functional units are busy.
+
+When an instruction starts execution, it records an execution start cycle. When its remaining latency reaches zero, it produces an `ExecutionResult`.
+
+---
 
 ## Common Data Bus
 
-The CDB broadcasts results from functional units to other instructions in reservation stations, so waiting instructions can receive their operands and become ready to execute. The CDB broadcasts one completed register result per cycle. Dependent reservation station entries listen for matching producer tags.
+Register-writing instructions do not write directly to the register file when they finish execution.
+
+Instead, they create a `CDBMessage`:
+
+```text
+producerTag
+destinationRegister
+value
+rawText
+```
+
+The CDB broadcasts at most one result per cycle.
+
+A broadcast does two major things:
+
+```text
+1. Writes the value into the matching ROB entry.
+2. Wakes up active instructions waiting on that producer tag.
+```
+
+For example, if an instruction is waiting with:
+
+```text
+qj = I10
+```
+
+and the CDB broadcasts result `I10`, then:
+
+```text
+vj = broadcast value
+qj = -1
+```
+
+That instruction may become ready to execute.
+
+---
 
 ## Reorder Buffer
 
-The ROB holds completed results until they can commit in program order.
+The ROB allows instructions to execute out of order while committing in order.
+
+Each issued instruction gets a `ROBEntry`.
+
+A ROB entry stores:
+
+```text
+ready flag
+destination register
+computed value
+whether it writes a register
+whether it writes memory
+memory address/value for stores
+raw instruction text
+```
+
+The ROB queue stores dynamic instruction IDs in commit order:
+
+```text
+front = oldest uncommitted instruction
+```
+
+Each cycle, the simulator checks the oldest ROB entry.
+
+If it is ready, it commits.
+
+If it is not ready, commit stalls.
+
+---
+
+## Commit Stage
+
+Commit updates architectural state in program order.
+
+For register-writing instructions:
+
+```text
+ROB value -> register file
+```
+
+For stores:
+
+```text
+ROB memory value -> memory
+```
+
+For branches:
+
+```text
+no register or memory write
+branch simply commits once ready
+```
+
+The register file and memory are only updated at commit. This helps preserve precise architectural state.
+
+---
+
+## Branch Predictor
+
+The branch predictor is used when issuing `BEQ` or `BNE`.
+
+Supported modes:
+
+| Predictor | Behavior |
+|---|---|
+| Always Not Taken | Always predicts fall-through |
+| Always Taken | Always predicts branch target |
+| 1-bit | Stores last branch outcome for each static PC |
+| 2-bit | Stores a saturating counter for each static PC |
+
+The predictor is indexed by static PC, so different branch instructions have independent predictor states.
+
+At issue time, the simulator records:
+
+```text
+predicted direction
+predicted target
+predictor state before prediction
+```
+
+If the branch is predicted taken, the PC is set to the branch target.
+
+If the branch is predicted not taken, the PC advances to `pc + 1`.
+
+---
+
+## Branch Resolution and Misprediction Recovery
+
+Branches execute in the integer functional unit.
+
+When a branch finishes execution, the simulator computes the actual direction:
+
+```text
+BEQ: taken if operands are equal
+BNE: taken if operands are not equal
+```
+
+Then it compares:
+
+```text
+predicted direction vs actual direction
+```
+
+If the prediction was correct, execution continues normally.
+
+If the prediction was wrong, the simulator:
+
+```text
+1. Redirects the PC to the correct path.
+2. Flushes younger active instructions.
+3. Removes younger ROB entries.
+4. Removes younger CDB messages.
+5. Clears register producer entries created by flushed instructions.
+6. Marks flushed instructions in the instruction status table.
+```
+
+The branch itself is not flushed. It marks its ROB entry ready and later commits normally.
+
+---
+
+## Flush Example
+
+Suppose this branch was predicted not taken:
+
+```asm
+BNE R2, R0, inner
+SUB R1, R1, R5
+```
+
+If the branch is actually taken, then `SUB R1, R1, R5` is on the wrong path.
+
+The simulator flushes the younger wrong-path instruction and redirects the PC to `inner`.
+
+This prevents wrong-path instructions from committing architectural state.
+
+---
+
+## Instruction Status Table
+
+The instruction status table records one row per dynamic instruction.
+
+It includes:
+
+```text
+ID
+static PC
+raw instruction text
+issue cycle
+execution start cycle
+execution end cycle
+writeback cycle
+commit cycle
+flush status
+```
+
+For branch instructions, the simulator also tracks prediction information:
+
+```text
+predictor state before
+predicted direction
+actual direction
+predictor state after
+hit/miss result
+```
+
+This makes it easier to debug loops and branch prediction behavior.
+
+---
+
+## Cycle-Level Interaction Summary
+
+A simplified cycle looks like this:
+
+```text
+1. Issue one instruction if possible.
+2. Start or advance ready active instructions.
+3. Print current debug state.
+4. Commit one ready ROB head entry.
+5. Broadcast one old CDB result.
+6. Complete newly finished instructions.
+7. Queue new CDB results or mark store/branch ROB entries ready.
+8. Advance to the next cycle.
+```
+
+This order means a result produced at the end of one cycle cannot be broadcast until the next cycle.
+
+---
+
+## Current Design Notes
+
+The current design intentionally keeps some parts simple:
+
+```text
+- ROB capacity is logical; physical ROB slots are not reused yet.
+- ROB tags are currently dynamic instruction IDs.
+- Load/store ordering is simplified.
+- The memory system is not a full load-store queue.
+- Predictor type is selected in code, not through command-line arguments yet.
+```
+
+These are planned areas for future improvement.
