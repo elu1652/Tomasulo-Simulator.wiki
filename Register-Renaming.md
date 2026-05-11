@@ -4,6 +4,8 @@ Register renaming is used to track which in-flight instruction will produce the 
 
 Instead of forcing dependent instructions to read directly from the architectural register file, the simulator uses producer tags. These tags allow instructions to wait for the correct future value, even when multiple instructions write to the same register.
 
+In the current simulator, producer tags are **physical ROB tags** such as `ROB0`, `ROB1`, `ROB2`, and `ROB3`.
+
 ---
 
 ## Register Producer Table
@@ -14,18 +16,18 @@ The simulator uses a register producer table:
 std::vector<int> regProducer(32, -1);
 ````
 
-Each entry stores the instruction tag of the most recent in-flight instruction that will produce that register.
+Each entry stores the physical ROB tag of the most recent in-flight instruction that will produce that register.
 
 For example:
 
 ```text
-regProducer[5] = 4
+regProducer[5] = 2
 ```
 
 means:
 
 ```text
-Register R5 is waiting for instruction I4 to produce its next value.
+Register R5 is waiting for physical slot ROB2 to produce its next value.
 ```
 
 If a register has no pending producer, the table stores `-1`.
@@ -44,19 +46,23 @@ R5 can be read directly from the architectural register file.
 
 ## Tags
 
-In the current implementation, the instruction index is used as the tag.
+The simulator separates dynamic instruction IDs from physical ROB tags.
 
 ```text
-I0 -> instruction 0
-I1 -> instruction 1
-I2 -> instruction 2
+I#    = dynamic instruction ID used for debug output and instruction status tracking
+ROB#  = physical circular ROB slot used for register renaming and dependency tracking
 ```
 
-The same tag is also used as the current ROB index:
+For example:
 
 ```text
-I3 -> rob[3]
+I12 may occupy ROB3
+I13 may occupy ROB0
 ```
+
+after the circular ROB wraps around.
+
+The same physical ROB slot can later be reused by a newer dynamic instruction after the old entry commits.
 
 So if:
 
@@ -67,24 +73,12 @@ regProducer[1] = 3
 then the simulator knows that the newest value for `R1` will come from:
 
 ```cpp
-rob[3]
+robEntries[3]   // ROB3
 ```
 
-This is a simple tag model. It works because the current ROB uses:
+This is different from saying the value comes from dynamic instruction `I3`.
 
-```cpp
-std::vector<ROBEntry> rob(instructions.size());
-```
-
-and each instruction gets a permanent ROB location based on its program index. 
-
-The ROB queue tracks which ROB entries are currently active and in commit order:
-
-```cpp
-std::queue<int> robQueue;
-```
-
-So the vector stores the entries, while the queue stores the active commit order.
+Dynamic instruction IDs are useful for debugging and the instruction status table. Physical ROB tags are used for actual dependency tracking.
 
 ---
 
@@ -104,29 +98,29 @@ The meaning is:
 
 ```text
 vj / vk = actual operand values
-qj / qk = producer tags if the values are not ready yet
+qj / qk = physical ROB producer tags if the values are not ready yet
 ```
 
 The convention is:
 
 ```text
 qj == -1 means vj is valid
-qj != -1 means wait for instruction qj
+qj != -1 means wait for physical ROB slot qj
 
 qk == -1 means vk is valid
-qk != -1 means wait for instruction qk
+qk != -1 means wait for physical ROB slot qk
 ```
 
 Example:
 
 ```text
-I5: ADD R5, R5, R1 | vj: - | vk: 99 | qj: I4 | qk: -
+I5: ADD R5, R5, R1 | vj: - | vk: 99 | qj: ROB0 | qk: -
 ```
 
 This means:
 
 ```text
-The first source operand is waiting for I4.
+The first source operand is waiting for ROB0.
 The second source operand is already ready with value 99.
 ```
 
@@ -141,8 +135,8 @@ This ordering is important.
 For each source register:
 
 1. If the register has no producer, read from the register file.
-2. If the register has a producer and that producer is already ready in the ROB, read from the ROB.
-3. Otherwise, store the producer tag in `qj` or `qk` and wait for a CDB broadcast.
+2. If the register has a producer and that producer's ROB slot is already ready, read from the ROB.
+3. Otherwise, store the physical ROB tag in `qj` or `qk` and wait for a CDB broadcast.
 
 Only after reading the source dependencies does the simulator update the destination register's producer.
 
@@ -162,18 +156,18 @@ For the first source register:
 
 ```cpp
 if (newInstr.instr.rs1 != -1) {
-    int producer = regProducer[newInstr.instr.rs1];
+    int producerTag = regProducer[newInstr.instr.rs1];
 
-    if (producer == -1) {
+    if (producerTag == -1) {
         newInstr.vj = rf.read(newInstr.instr.rs1);
         newInstr.qj = -1;
     }
-    else if (rob[producer].ready && rob[producer].writesRegister) {
-        newInstr.vj = rob[producer].value;
+    else if (robEntries[producerTag].ready && robEntries[producerTag].writesRegister) {
+        newInstr.vj = robEntries[producerTag].value;
         newInstr.qj = -1;
     }
     else {
-        newInstr.qj = producer;
+        newInstr.qj = producerTag;
     }
 }
 ```
@@ -182,20 +176,34 @@ For the second source register:
 
 ```cpp
 if (newInstr.instr.rs2 != -1) {
-    int producer = regProducer[newInstr.instr.rs2];
+    int producerTag = regProducer[newInstr.instr.rs2];
 
-    if (producer == -1) {
+    if (producerTag == -1) {
         newInstr.vk = rf.read(newInstr.instr.rs2);
         newInstr.qk = -1;
     }
-    else if (rob[producer].ready && rob[producer].writesRegister) {
-        newInstr.vk = rob[producer].value;
+    else if (robEntries[producerTag].ready && robEntries[producerTag].writesRegister) {
+        newInstr.vk = robEntries[producerTag].value;
         newInstr.qk = -1;
     }
     else {
-        newInstr.qk = producer;
+        newInstr.qk = producerTag;
     }
 }
+```
+
+Here, `producerTag` is a physical ROB slot index.
+
+For example:
+
+```text
+producerTag = 2
+```
+
+means:
+
+```text
+Wait for ROB2.
 ```
 
 ---
@@ -216,22 +224,22 @@ ADD R5, R5, R1
 If the load has already broadcast, then `R1` may still have a producer tag:
 
 ```text
-regProducer[R1] = I3
+regProducer[R1] = ROB3
 ```
 
 but the ROB entry is already ready:
 
 ```text
-I3 | LD R1, 0(R0) | ready: yes | R1 = 99
+ROB3 | I12 | LD R1, 0(R0) | ready: yes | R1 = 99
 ```
 
-Without checking the ROB, the `ADD` would wait for `I3` to broadcast again. That would cause a deadlock, because each result only broadcasts once.
+Without checking the ROB, the `ADD` would wait for `ROB3` to broadcast again. That would cause a deadlock, because each result only broadcasts once.
 
 The fix is:
 
 ```cpp
-else if (rob[producer].ready && rob[producer].writesRegister) {
-    newInstr.vk = rob[producer].value;
+else if (robEntries[producerTag].ready && robEntries[producerTag].writesRegister) {
+    newInstr.vk = robEntries[producerTag].value;
     newInstr.qk = -1;
 }
 ```
@@ -251,7 +259,7 @@ After source operands are read, the destination register is renamed.
 
 ```cpp
 if (writesRegister(newInstr.instr)) {
-    regProducer[newInstr.instr.rd] = pc;
+    regProducer[newInstr.instr.rd] = newInstr.robTag;
 }
 ```
 
@@ -261,13 +269,13 @@ Example:
 ADD R1, R3, R5
 ```
 
-If this is instruction `I0`, then issue sets:
+If this dynamic instruction is placed in physical slot `ROB0`, then issue sets:
 
 ```text
-regProducer[1] = 0
+R1 <- ROB0
 ```
 
-Any future instruction that reads `R1` will now depend on `I0`.
+Any future instruction that reads `R1` will now depend on `ROB0`.
 
 ---
 
@@ -290,17 +298,17 @@ The third instruction should use the newer `R1` from the `MUL`, not the older `R
 The producer table handles this:
 
 ```text
-After I0 issues:
-R1 <- I0
+After I0 issues in ROB0:
+R1 <- ROB0
 
-After I1 issues:
-R1 <- I1
+After I1 issues in ROB1:
+R1 <- ROB1
 
 When I2 issues:
-R1 depends on I1
+R1 depends on ROB1
 ```
 
-So `I2` waits for `I1`, not `I0`.
+So `I2` waits for the physical ROB slot containing `I1`, not the older slot containing `I0`.
 
 Expected final result with:
 
@@ -333,7 +341,7 @@ When an instruction commits, the simulator may clear the producer table entry fo
 However, it must only clear the entry if the committing instruction is still the latest producer of that register.
 
 ```cpp
-if (regProducer[entry.destinationRegister] == entry.tag) {
+if (regProducer[entry.destinationRegister] == entry.robTag) {
     regProducer[entry.destinationRegister] = -1;
 }
 ```
@@ -343,14 +351,14 @@ This check is necessary because a younger instruction may have already renamed t
 Example:
 
 ```asm
-ADD R1, R3, R5   // I0
-MUL R1, R3, R5   // I1
+ADD R1, R3, R5   // I0 in ROB0
+MUL R1, R3, R5   // I1 in ROB1
 ```
 
 When `I0` commits, the producer table may already say:
 
 ```text
-R1 <- I1
+R1 <- ROB1
 ```
 
 So `I0` must not clear `R1`.
@@ -358,8 +366,10 @@ So `I0` must not clear `R1`.
 Only when `I1` commits should the simulator clear:
 
 ```text
-R1 <- I1
+R1 <- ROB1
 ```
+
+This preserves the newest producer mapping.
 
 ---
 
@@ -367,23 +377,70 @@ R1 <- I1
 
 The CDB is responsible for waking instructions that are already waiting in reservation stations.
 
+A CDB message carries both identifiers:
+
+```text
+producerTag = dynamic instruction ID, used for debug/status tracking
+robTag      = physical ROB tag, used for ROB writeback and dependency wakeup
+```
+
 When a result broadcasts, the simulator checks all active instructions:
 
 ```cpp
-if (other.qj == producerTag) {
+if (other.qj == cdb.robTag) {
     other.qj = -1;
-    other.vj = value;
+    other.vj = cdb.value;
 }
 
-if (other.qk == producerTag) {
+if (other.qk == cdb.robTag) {
     other.qk = -1;
-    other.vk = value;
+    other.vk = cdb.value;
 }
 ```
 
-This means instructions already waiting for that tag can capture the result.
+This means instructions already waiting for that physical ROB tag can capture the result.
+
+Example:
+
+```text
+I24: BNE R2, R0, inner | qj: ROB1
+```
+
+If the CDB broadcasts:
+
+```text
+ROB Write: ROB1 / I23 value = 3 -> R2
+```
+
+then `I24` wakes up:
+
+```text
+Wakeup: I24 qj resolved by ROB1 / I23 with value 3
+```
 
 However, the CDB only broadcasts a result once. If a younger instruction is issued after the broadcast already happened, it cannot rely on the CDB. That is why issue-time ROB lookup is needed.
+
+---
+
+## Relationship to the Circular ROB
+
+The ROB is a circular buffer with reusable physical slots.
+
+A dynamic instruction receives a physical ROB slot at issue:
+
+```text
+I17 -> ROB0
+```
+
+After `I17` commits, `ROB0` can be reused by a later instruction:
+
+```text
+I21 -> ROB0
+```
+
+This is why dependency tracking must use the physical ROB slot currently stored in `regProducer`, `qj`, and `qk`.
+
+The instruction status table can still use dynamic instruction IDs because it is only for debug and timing information.
 
 ---
 
@@ -392,11 +449,12 @@ However, the CDB only broadcasts a result once. If a younger instruction is issu
 Register renaming in this simulator is implemented using:
 
 ```text
-Register Producer Table: architectural register -> producer tag
-Reservation Station Tags: qj / qk
+Register Producer Table: architectural register -> physical ROB tag
+Reservation Station Tags: qj / qk store physical ROB tags
 Reservation Station Values: vj / vk
 ROB Lookup: used when a producer has already completed
 CDB Wakeup: used when a producer broadcasts
+Circular ROB: reuses physical ROB slots after commit
 ```
 
 This allows the simulator to:
@@ -407,7 +465,8 @@ Handle repeated writes to the same register
 Avoid false self-dependencies
 Allow out-of-order execution
 Avoid waiting for CDB broadcasts that already happened
-Commit results in order through the ROB
+Commit results in order through the circular ROB
+Reuse physical ROB slots safely
 ```
 
 
