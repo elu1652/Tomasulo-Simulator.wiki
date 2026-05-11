@@ -52,12 +52,12 @@ flowchart LR
 |---|---|---|
 | `Instruction` | `opcode`, registers, immediate/offset, `branchTarget`, `rawText` | Static decoded instruction from the input file |
 | `ActiveInstruction` | `instructionIndex`, `remainingCycles`, `executing`, `vj`, `vk`, `qj`, `qk`, prediction fields | Dynamic in-flight instruction stored in the reservation-station system |
-| `ROBEntry` | `ready`, destination register, result value, memory address/value, write flags | Holds speculative instruction results until in-order commit |
-| `CDBMessage` | producer tag, destination register, value, raw instruction text | Represents one pending CDB broadcast |
 | `InstructionStatus` | static PC, raw text, issue/execute/writeback/commit cycles, flushed flag, branch fields | Records timing/debug information for each dynamic instruction |
 | `BranchPredictor` | predictor type, 1-bit table, 2-bit table | Predicts branch direction using static PC |
-| `regProducer` | register index to producer tag mapping | Tracks which in-flight instruction will produce each register |
-| ROB queue | dynamic instruction IDs in program order | Determines in-order commit order |
+| `ROBEntry` | `robTag`, `instructionId`, `ready`, destination register, result value, memory address/value, write flags | Holds speculative instruction results in a reusable physical ROB slot until in-order commit |
+| `ReorderBuffer` | `entries`, `head`, `tail`, `count` | Circular ROB structure that allocates, commits, and reuses physical ROB slots |
+| `CDBMessage` | `producerTag`, `robTag`, destination register, value, raw instruction text | Represents one pending CDB broadcast; carries both dynamic instruction ID and physical ROB tag |
+| `regProducer` | register index to physical ROB tag mapping | Tracks which physical ROB slot will produce each register |
 
 ---
 
@@ -102,7 +102,7 @@ Before issuing, the simulator checks:
 
 ```text
 1. Program has not finished.
-2. ROB has free logical capacity.
+2. Circular ROB has a free physical slot.
 3. Correct reservation station type has capacity.
 4. The instruction can allocate a ROB entry.
 ```
@@ -112,7 +112,7 @@ At issue, the simulator:
 ```text
 1. Reads the static instruction at PC.
 2. Creates an ActiveInstruction.
-3. Creates a ROBEntry.
+3. Allocates a physical ROB slot and creates a ROBEntry.
 4. Creates an InstructionStatus row.
 5. Reads operands or records producer tags.
 6. Updates regProducer if the instruction writes a register.
@@ -152,6 +152,8 @@ If `qj == -1`, then `vj` is ready.
 
 If `qk == -1`, then `vk` is ready.
 
+The producer tags in `qj` and `qk` are physical ROB tags such as `ROB0`, not dynamic instruction IDs.
+
 An instruction can begin execution only when both operands are ready and a matching functional unit is available.
 
 ---
@@ -161,23 +163,22 @@ An instruction can begin execution only when both operands are ready and a match
 Register renaming is handled by the `regProducer` table.
 
 ```text
-regProducer[R] = dynamic instruction ID that will produce register R
+regProducer[R] = physical ROB slot that will produce register R
 regProducer[R] = -1 means the architectural register file has the latest value
 ```
 
-When an instruction writes to a register, the simulator records it as the newest producer:
-
+When an instruction writes to a register, the simulator records its physical ROB slot as the newest producer:
 ```text
-R3 <- I12
+R3 <- ROB2
 ```
 
 When a later instruction reads `R3`, the simulator checks `regProducer[3]`.
 
 If there is no producer, the value comes from the register file.
 
-If there is a producer and the ROB already has the value, the value is forwarded from the ROB.
+If there is a producer and the ROB slot already has the value, the value is forwarded from the ROB.
 
-If there is a producer but the value is not ready, the instruction records the producer tag in `qj` or `qk` and waits for the CDB broadcast.
+If there is a producer but the value is not ready, the instruction records the physical ROB tag in `qj` or `qk` and waits for the CDB broadcast.
 
 ---
 
@@ -208,7 +209,8 @@ Register-writing instructions do not write directly to the register file when th
 Instead, they create a `CDBMessage`:
 
 ```text
-producerTag
+producerTag  = dynamic instruction ID for debug/status tracking
+robTag       = physical ROB slot for ROB writeback and wakeup
 destinationRegister
 value
 rawText
@@ -226,10 +228,10 @@ A broadcast does two major things:
 For example, if an instruction is waiting with:
 
 ```text
-qj = I10
+qj = ROB2
 ```
 
-and the CDB broadcasts result `I10`, then:
+and the CDB broadcasts a result for `ROB2`, then:
 
 ```text
 vj = broadcast value
@@ -244,11 +246,22 @@ That instruction may become ready to execute.
 
 The ROB allows instructions to execute out of order while committing in order.
 
-Each issued instruction gets a `ROBEntry`.
+The simulator now uses a circular ROB:
+
+```text
+entries = physical ROB slots
+head    = oldest uncommitted instruction
+tail    = next free allocation slot
+count   = number of active ROB entries
+```
+
+Each issued instruction gets a physical ROB slot such as `ROB0`, `ROB1`, `ROB2`, or `ROB3`.
 
 A ROB entry stores:
 
 ```text
+physical ROB tag
+dynamic instruction ID
 ready flag
 destination register
 computed value
@@ -258,18 +271,13 @@ memory address/value for stores
 raw instruction text
 ```
 
-The ROB queue stores dynamic instruction IDs in commit order:
+The ROB commits from the `head` slot.
 
-```text
-front = oldest uncommitted instruction
-```
+If the head entry is ready, it commits and the slot becomes reusable.
 
-Each cycle, the simulator checks the oldest ROB entry.
+If the head entry is not ready, commit stalls.
 
-If it is ready, it commits.
-
-If it is not ready, commit stalls.
-
+After commit, `head` advances circularly. After allocation, `tail` advances circularly.
 ---
 
 ## Commit Stage
@@ -352,9 +360,9 @@ If the prediction was wrong, the simulator:
 ```text
 1. Redirects the PC to the correct path.
 2. Flushes younger active instructions.
-3. Removes younger ROB entries.
+3. Removes younger entries from the circular ROB and repairs tail/count.
 4. Removes younger CDB messages.
-5. Clears register producer entries created by flushed instructions.
+5. Clears register producer entries whose physical ROB slots belong to flushed instructions.
 6. Marks flushed instructions in the instruction status table.
 ```
 
@@ -419,7 +427,7 @@ A simplified cycle looks like this:
 1. Issue one instruction if possible.
 2. Start or advance ready active instructions.
 3. Print current debug state.
-4. Commit one ready ROB head entry.
+4. Commit one ready circular ROB head entry.
 5. Broadcast one old CDB result.
 6. Complete newly finished instructions.
 7. Queue new CDB results or mark store/branch ROB entries ready.
@@ -435,11 +443,11 @@ This order means a result produced at the end of one cycle cannot be broadcast u
 The current design intentionally keeps some parts simple:
 
 ```text
-- ROB capacity is logical; physical ROB slots are not reused yet.
-- ROB tags are currently dynamic instruction IDs.
+- The ROB is now circular and physical slots are reused.
+- Dynamic instruction IDs (`I#`) are separate from physical ROB tags (`ROB#`).
 - Load/store ordering is simplified.
 - The memory system is not a full load-store queue.
-- Predictor type is selected in code, not through command-line arguments yet.
+- Automated tests currently focus on architectural correctness more than branch prediction accuracy.
 ```
 
-These are planned areas for future improvement.
+The main planned architecture improvement is a more realistic load-store queue and stronger memory dependency handling.
