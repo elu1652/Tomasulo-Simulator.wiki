@@ -94,3 +94,33 @@
 - Predictor type is still selected in `Simulator.cpp`.
 - Automated tests focus on architectural correctness, not prediction accuracy.
 - Next likely architecture milestone is circular ROB or a command-line predictor selection option.
+
+---
+
+## 2026-05-11
+
+### Completed
+- Refactored the ROB into a true circular buffer with reusable physical slots.
+- Added separate dynamic instruction IDs (`I#`) and physical ROB tags (`ROB#`).
+- Updated ROB allocation, commit, CDB writeback, dependency wakeup, and branch flush logic to use physical ROB tags.
+- Updated `regProducer`, `Qj`, and `Qk` to track physical ROB slots instead of dynamic instruction IDs.
+- Updated debug output to show circular ROB head/tail state and distinguish `I#` from `ROB#`.
+- Updated README documentation for the circular ROB design.
+
+### Verified
+- Physical ROB slots wrap around and are reused correctly.
+- CDB writeback wakes dependent instructions using `ROB#` tags.
+- Branch misprediction recovery flushes wrong-path active instructions, CDB entries, ROB entries, and register producers.
+- Wrong-path instructions are marked flushed and do not commit.
+- Nested loop branch test completes correctly with final state:
+  - `R1 = 0`
+  - `R2 = 0`
+  - `R3 = 120`
+  - `R4 = 10`
+  - `R5 = 1`
+
+### Notes
+- `I#` is now only for debug output and instruction status tracking.
+- `ROB#` is used for physical ROB storage, register renaming, dependencies, CDB wakeup, and commit.
+- The old ROB queue model is no longer needed.
+- Next steps are full test-suite validation, circular ROB stress tests, and eventually load-store queue support.
