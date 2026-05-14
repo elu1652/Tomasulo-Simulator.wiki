@@ -124,3 +124,37 @@
 - `ROB#` is used for physical ROB storage, register renaming, dependencies, CDB wakeup, and commit.
 - The old ROB queue model is no longer needed.
 - Next steps are full test-suite validation, circular ROB stress tests, and eventually load-store queue support.
+
+---
+
+## 2026-05-14
+
+### Completed
+- Added Load-Store Queue support for memory ordering.
+- Added LSQ entries for load and store instructions.
+- Connected LSQ entries with dynamic instruction IDs and physical ROB tags.
+- Implemented conservative load-store ordering first, where loads wait behind older stores.
+- Improved LSQ behavior to compare computed memory addresses instead of raw instruction syntax.
+- Added address-aware load execution:
+  - Loads wait if an older store address is unknown.
+  - Loads can bypass older stores with known different addresses.
+  - Loads forward from older stores with matching addresses once the store value is ready.
+- Added store-to-load forwarding through the LSQ.
+- Added early store address calculation.
+- Updated memory execution behavior so store addresses can become visible before store values are ready.
+- Added LSQ debug output for computed addresses and forwarded values.
+- Added/updated LSQ memory-ordering tests using `MUL` instructions to make stalls and forwarding behavior more visible.
+- Cleaned up LSQ-related code comments.
+- Identified and fixed the LSQ allocation ordering issue so LSQ entries are added after the instruction receives its real physical ROB tag.
+
+### Verified
+- A younger load to the same address waits for the older store and forwards the correct value.
+- A younger load to a different address can execute without waiting for the older store to commit.
+- LSQ compares computed addresses correctly, not just textual memory operands.
+- Instruction timing showed the intended LSQ behavior:
+  - The same-address load executed after forwarding became possible.
+  - The different-address load started in the same cycle as the older store because the addresses were known to be different.
+
+### Notes
+- The LSQ now behaves closer to a real load-store queue, but it is still simplified compared to a full processor memory system.
+- Next possible steps are adding more LSQ edge-case tests, cleaning documentation, or moving toward more configurable simulator parameters.
