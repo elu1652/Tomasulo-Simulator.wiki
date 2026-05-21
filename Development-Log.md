@@ -158,3 +158,118 @@
 ### Notes
 - The LSQ now behaves closer to a real load-store queue, but it is still simplified compared to a full processor memory system.
 - Next possible steps are adding more LSQ edge-case tests, cleaning documentation, or moving toward more configurable simulator parameters.
+
+---
+
+## 2026-05-15 to 2026-05-21
+
+### Completed
+- Added JSON trace generation for cycle-by-cycle visualization.
+- Moved trace output outside the `build/` directory so generated traces are easier to access from the project root.
+- Built the first version of the web-based simulator visualizer.
+- Added cycle controls to the visualizer:
+  - Previous cycle
+  - Next cycle
+  - Play/pause
+  - Cycle slider
+- Added an architectural datapath view showing major Tomasulo components.
+- Added visual panels for:
+  - Active instructions
+  - ROB state
+  - Reservation stations
+  - Load-store queue
+  - Register state
+  - Memory state
+  - Register producer table
+  - CDB broadcasts
+  - Instruction status timeline
+- Improved the visualizer layout so the ROB, RS, and LSQ are shown as readable tables.
+- Added program/source-code display with instruction highlighting.
+- Fixed instruction highlighting when multiple identical instructions appear by using static PC / instruction identity instead of matching only raw instruction text.
+- Connected the visualizer to the simulator backend so assembly can be typed or pasted into the webpage and run directly.
+- Removed the need to manually load `trace.json` from the frontend.
+- Added a Prediction Analysis mode to the visualizer.
+- Added backend support to run the same assembly program across all branch predictor modes.
+- Implemented a global history register for GShare.
+- Added GShare branch prediction support.
+- Added GShare debug output showing:
+```text
+  GHR before update
+  GShare table index
+  Counter before update
+  Counter after update
+  GHR after update
+```
+
+- Added prediction accuracy comparison across:
+  - Always not taken
+  - Always taken
+  - 1-bit predictor
+  - 2-bit predictor
+  - GShare
+- Added per-predictor branch summaries and predictor state tables in the frontend.
+- Added support for FP instructions
+  - `FADD`
+  - `FSUB`
+  - `FMUL`
+  - `FDIV`
+- Added separate FP reservation station and functional unit types:
+  - `FP_ADD RS`
+  - `FP_ADD FU`
+  - `FP_MUL RS`
+  - `FP_MUL FU`
+- Adjusted debug prints to support FP instructions
+
+### Verified
+
+- Trace JSON is generated successfully and can drive the visualizer.
+- The visualizer correctly steps through simulator cycles.
+- ROB, RS, LSQ, CDB, register state, memory state, and instruction timeline update with each cycle.
+- Program highlighting works even when multiple instructions have identical raw text.
+- The backend can run pasted assembly directly from the webpage.
+- Prediction Analysis mode runs the same input program against all supported predictors.
+- Predictor accuracy, branch summaries, and predictor state tables display correctly.
+- GShare uses the static branch PC, not the dynamic instruction ID, for indexing.
+- GShare correctly updates the selected counter before updating global history.
+- GShare trace/debug output shows correct `PC XOR GHR` behavior.
+- FP instructions parse and execute correctly.
+- FADD and FMUL can execute at the same time because they use different FP units.
+- FSUB waits when the FP_ADD functional unit is busy.
+- FDIV waits when the FP_MUL functional unit is busy.
+- Long-latency FP operations can delay in-order commit even when younger instructions have already finished.
+- Existing architectural correctness tests still pass after adding FP units.
+
+### Notes
+
+- FP operations currently use the integer register file and integer arithmetic values. They are “FP-style” operations for modeling separate FP resources, latency, and structural hazards, not full IEEE floating-point arithmetic yet.
+- GShare is now implemented and traceable, but future work could add more advanced predictors such as tournament prediction.
+- The simulator now demonstrates several major architecture concepts together:
+  - Reservation stations
+  - Register renaming
+  - Circular ROB
+  - CDB broadcast
+  - In-order commit
+  - LSQ memory ordering
+  - Branch prediction and recovery
+  - Predictor accuracy comparison
+  - Separate FP functional units
+  - Cycle-by-cycle visualization
+
+### Next Steps
+
+- Clean up and stabilize frontend code after the recent visualizer additions.
+- Add more README/wiki documentation for the visualizer and Prediction Analysis mode.
+- Consider adding configurable architecture parameters:
+  - ROB size
+  - RS capacities
+  - FU counts
+  - FP latencies
+  - CDB bandwidth
+- Add performance/statistics output such as:
+  - Total cycles
+  - IPC
+  - Stall counts
+  - Structural hazard counts
+  - Branch misprediction counts
+- Consider adding true floating-point register/value support later with `F0-F31` and decimal arithmetic.
+- Implement stages for FP FU

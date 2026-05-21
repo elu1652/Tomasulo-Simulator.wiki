@@ -19,7 +19,7 @@ flowchart LR
     Issue --> Rename["regProducer<br/>register renaming"]
     Issue --> Status["InstructionStatus<br/>debug/timing row"]
 
-    Active --> Execute["Functional Units<br/>INT / MUL / MEM"]
+    Active --> Execute["Functional Units<br/>INT / MUL / FP_ADD / FP_MUL / MEM"]
     Execute --> Result["ExecutionResult"]
 
     Result --> CDB["CDB Queue / Broadcast"]
@@ -53,7 +53,7 @@ flowchart LR
 | `Instruction` | `opcode`, registers, immediate/offset, `branchTarget`, `rawText` | Static decoded instruction from the input file |
 | `ActiveInstruction` | `instructionIndex`, `remainingCycles`, `executing`, `vj`, `vk`, `qj`, `qk`, prediction fields | Dynamic in-flight instruction stored in the reservation-station system |
 | `InstructionStatus` | static PC, raw text, issue/execute/writeback/commit cycles, flushed flag, branch fields | Records timing/debug information for each dynamic instruction |
-| `BranchPredictor` | predictor type, 1-bit table, 2-bit table | Predicts branch direction using static PC |
+| `BranchPredictor` | predictor type, 1-bit table, 2-bit table, GShare table, global history | Predicts branch direction |
 | `ROBEntry` | `robTag`, `instructionId`, `ready`, destination register, result value, memory address/value, write flags | Holds speculative instruction results in a reusable physical ROB slot until in-order commit |
 | `ReorderBuffer` | `entries`, `head`, `tail`, `count` | Circular ROB structure that allocates, commits, and reuses physical ROB slots |
 | `CDBMessage` | `producerTag`, `robTag`, destination register, value, raw instruction text | Represents one pending CDB broadcast; carries both dynamic instruction ID and physical ROB tag |
@@ -136,6 +136,8 @@ Each active instruction belongs to one reservation station type:
 |---|---|
 | `INT` | `ADD`, `ADDI`, `SUB`, `BEQ`, `BNE` |
 | `MUL` | `MUL` |
+| `FP_ADD` | `FADD`, `FSUB` |
+| `FP_MUL` | `FMUL`, `FDIV` |
 | `LOAD` | `LD` |
 | `STORE` | `SD` |
 
@@ -191,8 +193,34 @@ The simulator currently has:
 ```text
 INT functional units
 MUL functional units
+FP_ADD functional units
+FP_MUL functional units
 MEM functional units
 ```
+
+The instruction/resource mapping is:
+
+| Instructions | Reservation Station / Buffer | Functional Unit |
+|---|---|---|
+| `ADD`, `ADDI`, `SUB`, `BEQ`, `BNE` | INT RS | INT FU |
+| `MUL` | MUL RS | MUL FU |
+| `FADD`, `FSUB` | FP_ADD RS | FP_ADD FU |
+| `FMUL`, `FDIV` | FP_MUL RS | FP_MUL FU |
+| `LD` | Load Buffer | MEM FU |
+| `SD` | Store Buffer | MEM FU |
+
+The FP-style instructions currently use the same integer register/value model as the rest of the teaching ISA. They are not true IEEE floating-point operations yet. Their purpose is to model separate FP reservation stations, separate FP functional units, latency differences, structural hazards, and out-of-order scheduling behavior.
+
+Current operation latencies are:
+
+| Instructions | Latency |
+|---|---:|
+| `ADD`, `ADDI`, `SUB`, `BEQ`, `BNE` | 1 cycle |
+| `MUL` | 3 cycles |
+| `FADD`, `FSUB` | 3 cycles |
+| `FMUL` | 5 cycles |
+| `FDIV` | 10 cycles |
+| `LD`, `SD` | 2 cycles |
 
 A ready instruction can start execution only if the matching functional unit has available capacity.
 
@@ -319,8 +347,9 @@ Supported modes:
 | Always Taken | Always predicts branch target |
 | 1-bit | Stores last branch outcome for each static PC |
 | 2-bit | Stores a saturating counter for each static PC |
+| GShare | Uses `PC XOR GHR` to select a 2-bit saturating counter |
 
-The predictor is indexed by static PC, so different branch instructions have independent predictor states.
+The 1-bit and 2-bit predictors are indexed by static PC, so different branch instructions have independent predictor states. GShare combines the static PC with the global history register before selecting its counter.
 
 At issue time, the simulator records:
 
@@ -446,8 +475,8 @@ The current design intentionally keeps some parts simple:
 - The ROB is now circular and physical slots are reused.
 - Dynamic instruction IDs (`I#`) are separate from physical ROB tags (`ROB#`).
 - Load/store ordering is simplified.
-- The memory system is not a full load-store queue.
+- The load-store queue is still simplified compared with a full processor memory system.
 - Automated tests currently focus on architectural correctness more than branch prediction accuracy.
 ```
 
-The main planned architecture improvement is a more realistic load-store queue and stronger memory dependency handling.
+Possible architecture improvements include stronger memory dependency handling and more configurable simulator parameters.

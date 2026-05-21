@@ -14,8 +14,19 @@ Branches are issued speculatively based on the configured predictor. When a bran
 | Always Taken | Predicts every branch as taken |
 | 1-bit Predictor | Tracks the last outcome of each static branch PC |
 | 2-bit Predictor | Uses a counter for each static branch PC |
+| GShare Predictor | Uses global branch history and `PC XOR GHR` to select a 2-bit counter |
 
-The predictor is indexed by the branch instruction's static PC, so different branch instructions maintain separate prediction state.
+Accepted predictor names are:
+
+```text
+always-not-taken
+always-taken
+one-bit
+two-bit
+gshare
+```
+
+The 1-bit and 2-bit predictors are indexed by the branch instruction's static PC, so different branch instructions maintain separate prediction state. GShare uses a global history register, so recent branch outcomes can affect which counter a later branch uses.
 
 ---
 
@@ -64,6 +75,31 @@ For loops, this is useful because the final not-taken loop exit only moves the p
 
 ---
 
+## GShare Predictor
+
+The GShare predictor keeps a global history register, or GHR, and a table of 2-bit saturating counters.
+
+For a branch at static PC `PC`, it computes:
+
+```text
+index = PC XOR GHR
+```
+
+That index selects a 2-bit counter:
+
+| Counter | Meaning | Prediction |
+|---|---|---|
+| `00` | Strongly not taken | Not taken |
+| `01` | Weakly not taken | Not taken |
+| `10` | Weakly taken | Taken |
+| `11` | Strongly taken | Taken |
+
+When the branch resolves, the counter selected by the old `PC XOR GHR` index is updated first. Then the GHR shifts in the actual branch outcome.
+
+This lets prediction depend on recent branch history instead of only the current branch PC.
+
+---
+
 ## Prediction Flow
 
 At issue time:
@@ -83,6 +119,8 @@ At branch resolution:
 4. If prediction was correct, continue normally.
 5. If prediction was wrong, redirect PC and flush younger wrong-path instructions.
 ```
+
+For GShare, the update uses the old GHR/index for the counter update, then updates the GHR with the actual branch outcome.
 
 ---
 

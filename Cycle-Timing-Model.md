@@ -14,6 +14,8 @@ Each simulation cycle follows this order:
 
 Because commit occurs before CDB broadcast in the same cycle, a value that broadcasts in cycle `N` cannot commit until a later cycle, even if it becomes ready during that broadcast.
 
+Current simulator output also includes FP_ADD and FP_MUL reservation station and functional unit state when printing resource usage. Older examples on this page may only show INT, MUL, and MEM because they were captured before the FP-style resources were added.
+
 ## Example
 ```text
 Running program: ../tests/forward_branch.asm
