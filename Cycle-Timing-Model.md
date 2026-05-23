@@ -16,6 +16,10 @@ Because commit occurs before CDB broadcast in the same cycle, a value that broad
 
 Current simulator output also includes FP_ADD and FP_MUL reservation station and functional unit state when printing resource usage. Older examples on this page may only show INT, MUL, and MEM because they were captured before the FP-style resources were added.
 
+The visual trace snapshot is captured around the cycle decision/debug point rather than as pure end-of-cycle cleanup. This makes the displayed state line up with events such as ROB-full issue stalls and instructions visible in the final FP pipeline stage before disappearing. Some event messages still describe actions that happen later in the same cycle.
+
+RS occupancy counts waiting, not-yet-executing instructions. Executing instructions are represented in FU or FP pipeline state, while `activeInstructions` remains an in-flight issued-instruction list until completion.
+
 ## Example
 ```text
 Running program: ../tests/forward_branch.asm

@@ -60,8 +60,8 @@
 - Store behavior goes through the ROB instead of directly modifying memory.
 
 ### Notes
-- ROB capacity is currently logical; physical ROB slots are not reused yet.
-- ROB tags are still based on dynamic instruction IDs.
+- At this point in the project history, ROB capacity was still logical and physical ROB slots were not reused yet.
+- At this point, ROB tags were still based on dynamic instruction IDs.
 
 ---
 
@@ -91,7 +91,7 @@
 - Final register state matches expected values.
 
 ### Notes
-- Predictor type is still selected in `Simulator.cpp`.
+- At this point in the project history, predictor type was still selected in `Simulator.cpp`; later visualizer work made predictor choice available from the frontend.
 - Automated tests focus on architectural correctness, not prediction accuracy.
 - Next likely architecture milestone is circular ROB or a command-line predictor selection option.
 
@@ -157,7 +157,7 @@
 
 ### Notes
 - The LSQ now behaves closer to a real load-store queue, but it is still simplified compared to a full processor memory system.
-- Next possible steps are adding more LSQ edge-case tests, cleaning documentation, or moving toward more configurable simulator parameters.
+- Next possible steps were adding more LSQ edge-case tests, cleaning documentation, or moving toward more configurable simulator parameters.
 
 ---
 
@@ -257,19 +257,11 @@
 
 ### Next Steps
 
-- Clean up and stabilize frontend code after the recent visualizer additions.
-- Add more README/wiki documentation for the visualizer and Prediction Analysis mode.
-- Consider adding configurable architecture parameters:
-  - ROB size
-  - RS capacities
-  - FU counts
-  - FP latencies
-  - CDB bandwidth
-- Add performance/statistics output such as:
-  - Total cycles
-  - IPC
-  - Stall counts
-  - Structural hazard counts
-  - Branch misprediction counts
+- Add more architecture presets.
+- Consider a static hosted demo with sample traces.
+- Add more detailed charts and per-cycle cumulative performance stats.
 - Consider adding true floating-point register/value support later with `F0-F31` and decimal arithmetic.
-- Implement stages for FP FU
+- Consider multi-CDB support.
+- Strengthen automated timing validation.
+- Consider additional branch predictors such as tournament prediction.
+

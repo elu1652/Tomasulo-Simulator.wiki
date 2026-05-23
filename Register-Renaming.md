@@ -4,7 +4,7 @@ Register renaming is used to track which in-flight instruction will produce the 
 
 Instead of forcing dependent instructions to read directly from the architectural register file, the simulator uses producer tags. These tags allow instructions to wait for the correct future value, even when multiple instructions write to the same register.
 
-In the current simulator, producer tags are **physical ROB tags** such as `ROB0`, `ROB1`, `ROB2`, and `ROB3`.
+In the current simulator, producer tags are **physical ROB tags** such as `ROB0`, `ROB1`, `ROB2`, and so on up to the configured ROB capacity.
 
 ---
 
@@ -468,5 +468,4 @@ Avoid waiting for CDB broadcasts that already happened
 Commit results in order through the circular ROB
 Reuse physical ROB slots safely
 ```
-
 

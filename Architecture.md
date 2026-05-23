@@ -14,7 +14,7 @@ flowchart LR
 
     StaticProgram --> Issue["Issue Stage<br/>one instruction per cycle"]
 
-    Issue --> Active["ActiveInstruction entries<br/>Reservation Stations"]
+    Issue --> Active["ActiveInstruction entries<br/>in-flight instruction list"]
     Issue --> ROB["ROBEntry<br/>speculative result storage"]
     Issue --> Rename["regProducer<br/>register renaming"]
     Issue --> Status["InstructionStatus<br/>debug/timing row"]
@@ -51,7 +51,7 @@ flowchart LR
 | Structure / Component | Important Fields | Purpose |
 |---|---|---|
 | `Instruction` | `opcode`, registers, immediate/offset, `branchTarget`, `rawText` | Static decoded instruction from the input file |
-| `ActiveInstruction` | `instructionIndex`, `remainingCycles`, `executing`, `vj`, `vk`, `qj`, `qk`, prediction fields | Dynamic in-flight instruction stored in the reservation-station system |
+| `ActiveInstruction` | `instructionIndex`, `remainingCycles`, `executing`, `vj`, `vk`, `qj`, `qk`, prediction fields | Dynamic in-flight instruction tracked until completion |
 | `InstructionStatus` | static PC, raw text, issue/execute/writeback/commit cycles, flushed flag, branch fields | Records timing/debug information for each dynamic instruction |
 | `BranchPredictor` | predictor type, 1-bit table, 2-bit table, GShare table, global history | Predicts branch direction |
 | `ROBEntry` | `robTag`, `instructionId`, `ready`, destination register, result value, memory address/value, write flags | Holds speculative instruction results in a reusable physical ROB slot until in-order commit |
@@ -124,13 +124,17 @@ At issue, the simulator:
 
 ## Reservation Stations and Active Instructions
 
-The simulator represents reservation stations using:
+The simulator tracks issued instructions in:
 
 ```text
 vector<ActiveInstruction> activeInstructions
 ```
 
-Each active instruction belongs to one reservation station type:
+`activeInstructions` is best understood as the in-flight issued instruction list. It contains issued instructions until they complete, even after they have logically left a reservation station and started running in a functional unit or FP pipeline.
+
+A waiting instruction occupies a reservation station. Once it starts execution, it is tracked by the matching FU or FP pipeline state. It can still remain in `activeInstructions` until completion so the simulator can track execution, CDB writeback, branch recovery, and status.
+
+Each issued instruction belongs to one reservation station or buffer type:
 
 | RS Type | Instructions |
 |---|---|
@@ -157,6 +161,8 @@ If `qk == -1`, then `vk` is ready.
 The producer tags in `qj` and `qk` are physical ROB tags such as `ROB0`, not dynamic instruction IDs.
 
 An instruction can begin execution only when both operands are ready and a matching functional unit is available.
+
+RS occupancy counts only waiting, not-yet-executing instructions. Executing instructions are shown in FU or pipeline state, not in the RS table. This is why the visualizer can show fewer RS entries while `activeInstructions` still contains executing instructions.
 
 ---
 
@@ -211,7 +217,7 @@ The instruction/resource mapping is:
 
 The FP-style instructions currently use the same integer register/value model as the rest of the teaching ISA. They are not true IEEE floating-point operations yet. Their purpose is to model separate FP reservation stations, separate FP functional units, latency differences, structural hazards, and out-of-order scheduling behavior.
 
-Current operation latencies are:
+Default operation latencies are:
 
 | Instructions | Latency |
 |---|---:|
@@ -221,6 +227,20 @@ Current operation latencies are:
 | `FMUL` | 5 cycles |
 | `FDIV` | 10 cycles |
 | `LD`, `SD` | 2 cycles |
+
+Default FP resources are:
+
+| Resource | Default configuration |
+|---|---|
+| `FP_ADD` | 1 pipeline, 3 stages, `FADD`/`FSUB` latency 3 |
+| `FP_MUL` | 2 pipelines, 5 stages each, `FMUL` latency 5 |
+| `FDIV` | Shares `FP_MUL` resources and uses a longer latency |
+
+`FP_ADD` and `FP_MUL` are modeled as pipelined functional units. Pipeline stages are used for resource and visual tracking, and each stage stores the dynamic instruction ID for visualization. Full instruction state remains in the in-flight instruction list.
+
+Multiple `FMUL` instructions can overlap in the `FP_MUL` pipeline. If multiple `FP_MUL` pipelines are available, multiple ready `FMUL` instructions can start in the same cycle.
+
+The frontend Architecture Config can change FP pipeline count, pipeline depth, and latency per run.
 
 A ready instruction can start execution only if the matching functional unit has available capacity.
 
@@ -283,7 +303,7 @@ tail    = next free allocation slot
 count   = number of active ROB entries
 ```
 
-Each issued instruction gets a physical ROB slot such as `ROB0`, `ROB1`, `ROB2`, or `ROB3`.
+Each issued instruction gets a physical ROB slot such as `ROB0`, `ROB1`, and so on up to the configured ROB capacity.
 
 A ROB entry stores:
 
@@ -350,6 +370,8 @@ Supported modes:
 | GShare | Uses `PC XOR GHR` to select a 2-bit saturating counter |
 
 The 1-bit and 2-bit predictors are indexed by static PC, so different branch instructions have independent predictor states. GShare combines the static PC with the global history register before selecting its counter.
+
+GShare uses a global history register, `PC XOR GHR` indexing, and 2-bit saturating counters. It updates the selected counter before updating global history. The index uses the static branch PC, not the dynamic instruction ID.
 
 At issue time, the simulator records:
 
@@ -465,18 +487,57 @@ A simplified cycle looks like this:
 
 This order means a result produced at the end of one cycle cannot be broadcast until the next cycle.
 
+The visual trace snapshot is captured around the cycle decision/debug point rather than as pure end-of-cycle cleanup. This makes displayed state match cycle events such as ROB-full issue stalls and instructions visible in the final FP pipeline stage before disappearing. Some events still describe actions that happen later in the same cycle; this is intentional for visual clarity.
+
 ---
 
-## Current Design Notes
+## Setup Directives
+
+The parser supports setup directives that initialize state before cycle 1:
+
+```asm
+.REG R10 0
+.MEM 0 10
+```
+
+`.REG` initializes a register and `.MEM` initializes memory. These are setup directives, not executable instructions: they do not consume cycles, enter the ROB, occupy reservation stations, broadcast on the CDB, or appear in the instruction timing/status timeline. Static PCs are assigned only to real executable instructions.
+
+See [[Setup Directives]] for a longer loop example.
+
+---
+
+## Architecture Configuration
+
+Architecture values are now configurable per simulation run from the frontend Architecture Config tab. The frontend sends an `architectureConfig` object to the backend, the backend passes it to the C++ simulator, and the trace records the actual configuration used.
+
+Configurable values include ROB capacity, RS and buffer capacities, FU counts, FP pipeline counts and depths, and operation latencies. Existing tests and CLI/default behavior still use defaults unless a config is supplied. CDB bandwidth is still one broadcast per cycle unless multi-CDB support is explicitly added later.
+
+See [[Architecture Configuration]] for the full list.
+
+---
+
+## Performance Statistics
+
+The simulator now reports run-level performance statistics, including cycles, committed instructions, IPC, stall counters, CDB activity, branch accuracy, instruction mix, and max occupancy. Cycle-based stall stats count at most once per cycle, while event-based stall stats count individual observed waiting events.
+
+See [[Performance Statistics]] for details.
+
+---
+
+## Current Limitations / Future Work
 
 The current design intentionally keeps some parts simple:
 
 ```text
 - The ROB is now circular and physical slots are reused.
 - Dynamic instruction IDs (`I#`) are separate from physical ROB tags (`ROB#`).
-- Load/store ordering is simplified.
+- Architecture parameters can be configured per run from the frontend, but not every possible microarchitectural feature is configurable yet.
+- CDB bandwidth is still fixed to one broadcast per cycle unless multi-CDB support is added later.
+- FP instructions still use integer values, not IEEE floating-point.
+- The ISA is a small teaching ISA, not full RISC-V.
 - The load-store queue is still simplified compared with a full processor memory system.
-- Automated tests currently focus on architectural correctness more than branch prediction accuracy.
+- The Flask backend is intended for local development.
+- Automated tests focus mostly on architectural correctness and selected commit counts; timing validation is still limited.
 ```
 
-Possible architecture improvements include stronger memory dependency handling and more configurable simulator parameters.
+Possible future work includes more architecture presets, a static hosted demo with sample traces, more detailed charts and per-cycle cumulative performance stats, true FP register/value support, multi-CDB support, stronger automated timing validation, and additional branch predictors such as tournament prediction.

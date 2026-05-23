@@ -211,11 +211,7 @@ R2 <- ROB0
 
 ## ROB Capacity
 
-The simulator uses a fixed circular ROB capacity:
-
-```cpp
-const int ROB_CAPACITY = 4;
-```
+The simulator uses a circular ROB capacity from the active architecture configuration. The default capacity may be project-dependent, and older examples on this page use capacity 4 for readability.
 
 Before issue, the simulator checks:
 

@@ -58,7 +58,7 @@ The 2-bit predictor uses a counter for each branch.
 | State | Meaning | Prediction |
 |---|---|---|
 | 0 | Strongly not taken | Not taken |
-| 1 | Weakly not taken | Not taken | 
+| 1 | Weakly not taken | Not taken |
 | 2 | Weakly taken | Taken |
 | 3 | Strongly taken | Taken |
 
@@ -96,7 +96,7 @@ That index selects a 2-bit counter:
 
 When the branch resolves, the counter selected by the old `PC XOR GHR` index is updated first. Then the GHR shifts in the actual branch outcome.
 
-This lets prediction depend on recent branch history instead of only the current branch PC.
+This lets prediction depend on recent branch history instead of only the current branch PC. GShare uses the static branch PC, not the dynamic instruction ID, for indexing.
 
 ---
 
@@ -161,7 +161,7 @@ Columns:
 |--|--|
 | ID | Dynamic instruction ID |
 | PC | Static program counter of the branch |
-| Instruction | Original branch instruction text | 
+| Instruction | Original branch instruction text |
 | StateBefore | Predictor state before the prediction |
 | Predicted | Predicted branch direction |
 | Actual | Actual branch direction after execution |
@@ -177,3 +177,17 @@ The simulator also prints total prediction accuracy:
 Branch prediction accuracy: 9/15 correct = 60.00%
 ```
 This is useful for comparing predictor behavior and performance, but automated tests should mainly focus on architectural correctness, such as final register/memory state and whether wrong-path instructions were prevented from committing.
+
+---
+
+## Prediction Analysis Mode
+
+Prediction Analysis mode runs the same assembly against all predictor modes:
+
+- `always-not-taken`
+- `always-taken`
+- `one-bit`
+- `two-bit`
+- `gshare`
+
+It displays branch accuracy, branch summaries, predictor state, and performance statistics for each predictor. The selected Architecture Config is used for every predictor run, so comparisons are made under the same architecture.
